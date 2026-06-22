@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>login</title>
+<style>
+    body { font-family: sans-serif; background: #f5f5f5; display: flex; justify-content: center; align-items: center; height: 100vh; }
+    .container { background: white; padding: 2rem; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }
+    h2 { text-align: center; }
+    input { display: block; width: 100%; margin-bottom: 1rem; padding: 0.5rem; }
+    button { width: 100%; padding: 0.5rem; background: #0066ff; color: white; border: none; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h2>login</h2>    
+    <div id="message" class="message"></div>   
+    <input type="text" id="username" placeholder="Enter username" required>   
+    <button onclick="loginUser()"> use passkey</button>
+        <button class="secondary" onclick="window.location.href='home.html'">Home</button>
+
+
+    <!-- Logged-in credential details -->
+    <div id="userInfo" style="margin-top: 1rem; display: none;">
+      <pre id="userInfoText" style="white-space: pre-wrap;"></pre>
+    </div>
+  </div>
+
+  <script>
+    function showMessage(text, type) {
+      const msgEl = document.getElementById('message');
+      msgEl.textContent = text;
+      msgEl.className = `message ${type}`;
+      msgEl.style.display = 'block';
+      setTimeout(() => {
+        msgEl.style.display = 'none';
+      }, 5000);
+    }
+
+    async function loginUser() {
+      // Check HTTPS requirement
+      if (window.location.protocol !== 'https:' && window.location.hostname !== 'localhost') {
+        showMessage('FIDO2 requires HTTPS in production', 'error');
+        return;
+      }
+
+      // Check WebAuthn support
+      if (!window.PublicKeyCredential) {
+        showMessage('WebAuthn is not supported in this browser', 'error');
+        return;
+      }
+
+      // Check platform authenticator availability
+      const platformAvailable = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+      if (!platformAvailable) {
+        console.warn('Platform authenticator not available - will use security key if available');
+      }
+
+      // Get username
+      const username = document.getElementById('username').value.trim();
+      if (!username) {
+        showMessage('Please enter a username', 'error');
+        return;
+      }
+
+      try {
+        //Get authentication options from server
+        const response = await fetch('http://localhost:3000/auth/login-begin', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ username })
+        });
+
+        const options = await response.json();
+        
+        if (options.error) {
+          showMessage(options.error, 'error');
+          return;
+        }
+
+        // Get assertion from authenticator
+        let assertion;
+        try {
+          assertion = await navigator.credentials.get({
+            publicKey: {
+              ...options,
+              challenge: base64ToBuffer(options.challenge),
+              allowCredentials: options.allowCredentials.map(cred => ({
+                ...cred,
+                id: base64ToBuffer(cred.id)
+              }))
+            }
+          });
+        } catch (error) {
+          switch (error.name) {
+            case 'NotAllowedError':
+              showMessage('Login cancelled by user', 'error');
+              break;
+            case 'SecurityError':
+              showMessage('Security error - origin not secure', 'error');
+              break;
+            default:
+              console.error('Login error:', error);
+              showMessage('Authentication failed: ' + error.message, 'error');
+          }
+          return;
+        }
+
+        // Verify with server
+        const verifyResponse = await fetch('http://localhost:3000/auth/login-complete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            id: assertion.id,
+            rawId: bufferToBase64(assertion.rawId),
+            response: {
+              authenticatorData: bufferToBase64(assertion.response.authenticatorData),
+              clientDataJSON: bufferToBase64(assertion.response.clientDataJSON),
+              signature: bufferToBase64(assertion.response.signature)
+            }
+          })
+        });
+
+        const result = await verifyResponse.json();
+        
+        if (result.ok) {
+          showMessage('Login successful! Welcome ' + result.username, 'success');
+/*
+          // Show credential information under the form
+          const infoDiv = document.getElementById('userInfo');
+          const infoText = document.getElementById('userInfoText');
+          infoText.textContent =
+            'Username: ' + result.username + '\n' +
+            'Credential ID: ' + (result.credentialId || '(not available)') + '\n' +
+            'Signature counter: ' + (result.counter ?? '(not available)') + '\n' +
+            'Public key:\n' + (result.publicKey || '(not available)');
+          infoDiv.style.display = 'block';
+*/
+          console.log('Logged in as:', result.username);
+          window.location.href = 'success.html';
+        } else {
+          showMessage(result.error || 'Login failed', 'error');
+        }
+
+      } catch (error) {
+        console.error('Login error:', error);
+        showMessage('Login failed: ' + error.message, 'error');
+      }
+    }
+
+    // Helper functions for base64 encoding/decoding
+    function bufferToBase64(buffer) {
+      return btoa(String.fromCharCode(...new Uint8Array(buffer)));
+    }
+
+    function base64ToBuffer(base64) {
+      return Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+    }
+
+    // Allow Enter key to trigger login
+    document.getElementById('username').addEventListener('keypress', function(e) {
+      if (e.key === 'Enter') {
+        loginUser();
+      }
+    });
+  </script>
+</body>
+</html>

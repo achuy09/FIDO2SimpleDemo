@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Register Passkey</title>
+  <style>
+    body { font-family: sans-serif; background: #f5f5f5; display: flex; justify-content: center; align-items: center; height: 100vh; }
+    .container { background: white; padding: 2rem; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }
+    h2 { text-align: center; }
+    input { display: block; width: 100%; margin-bottom: 1rem; padding: 0.5rem; }
+    button { width: 100%; padding: 0.5rem; background: #0066ff; color: white; border: none; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h2>Create an account</h2>
+    <input type="text" id="username" placeholder="Enter username" required />
+    <input type="text" id="username" placeholder="Enter Password" required />
+    <button onclick="registerUser()">Register</button>
+    <button class="secondary" onclick="window.location.href='home.html'">Home</button>
+  </div>
+
+  <script>
+    function showMessage(text, type) {
+      const msgEl = document.getElementById("message");
+      msgEl.textContent = text;
+      msgEl.className = `message ${type}`;
+      msgEl.style.display = "block";
+      setTimeout(() => {
+        msgEl.style.display = "none";
+      }, 5000);
+    }
+
+    async function registerUser() {
+      // HTTPS requirement (localhost allowed)
+      if (window.location.protocol !== "https:" && window.location.hostname !== "localhost") {
+        showMessage("no http", "error");
+        return;
+      }
+
+      // WebAuthn support
+      if (!window.PublicKeyCredential) {
+        showMessage("WebAuthn is not supported in this browser", "error");
+        return;
+      }
+
+      // Platform authenticator availability (optional check)
+      try {
+        const platformAvailable =
+          await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+        if (!platformAvailable) {
+          console.warn("Platform authenticator not available - you can still use a security key or phone prompt.");
+        }
+      } catch (e) {
+        console.warn("Platform authenticator availability check failed:", e);
+      }
+
+      const username = document.getElementById("username").value.trim();
+      if (!username) {
+        showMessage("Please enter a username", "error");
+        return;
+      }
+
+      try {
+        // registration options from server
+        const response = await fetch("http://localhost:3000/auth/register-begin", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "include",
+          body: JSON.stringify({ username }),
+        });
+
+        const options = await response.json();
+
+        if (options.error) {
+          showMessage(options.error, "error");
+          return;
+        }
+
+        let credential;
+        try {
+          credential = await navigator.credentials.create({
+            publicKey: {
+              ...options,
+              challenge: base64ToBuffer(options.challenge),
+              user: {
+                ...options.user,
+                id: base64ToBuffer(options.user.id),
+              },
+            },
+          });
+        } catch (error) {
+          switch (error.name) {
+            case "NotAllowedError":
+              showMessage("cancelled by user", "error");
+              break;
+            case "SecurityError":
+              showMessage("Security error - origin not secure", "error");
+              break;
+            case "InvalidStateError":
+              showMessage("Authenticator already registered for this user", "error");
+              break;
+            default:
+              console.error("Registration error:", error);
+              showMessage("Registration failed: " + error.message, "error");
+          }
+          return;
+        }
+
+        // Send credentials to server for verification
+        const verifyResponse = await fetch("http://localhost:3000/auth/register-complete", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "include",
+          body: JSON.stringify({
+            id: credential.id,
+            rawId: bufferToBase64(credential.rawId),
+            response: {
+              attestationObject: bufferToBase64(credential.response.attestationObject),
+              clientDataJSON: bufferToBase64(credential.response.clientDataJSON),
+            },
+          }),
+        });
+
+        const result = await verifyResponse.json();
+
+        if (result.ok) {
+          showMessage("successful", "success");
+          setTimeout(() => {
+            window.location.href = "website.html";
+          }, 1500);
+        } else {
+          showMessage(result.error || "Registration failed", "error");
+        }
+      } catch (error) {
+        console.error("Registration error:", error);
+        showMessage("Registration failed: " + error.message, "error");
+      }
+    }
+
+    // Helper functions
+    function bufferToBase64(buffer) {
+      return btoa(String.fromCharCode(...new Uint8Array(buffer)));
+    }
+
+    function base64ToBuffer(base64) {
+      return Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+    }
+
+    document.getElementById("username").addEventListener("keypress", function (e) {
+      if (e.key === "Enter") {
+        registerUser();
+      }
+    });
+  </script>
+</body>
+</html>
